@@ -176,6 +176,16 @@ class Guard(unittest.TestCase):
         self.assertFalse(state["accounts"]["a.json"]["disabled"])
         self.assertEqual(state["missing"], {})
 
+    def test_off_by_hand_stays_off_even_after_the_guard_turned_it_off(self):
+        self.account("a.json")
+        self.readings["a.json"] = usage(("week", "week", 96, 99999))
+        self.round(1000)                                    # off by the guard (cap)
+        self.apply(self.config, "auth-files/status", {"name": "a.json", "disabled": True})
+        proxy.mark_by_hand("a.json")                        # `ccc proxy disable`
+        self.readings["a.json"] = usage(("week", "week", 1, 99999))
+        state = self.round(2000)                            # under the cap again
+        self.assertTrue(state["accounts"]["a.json"]["disabled"])
+
     def test_state_file_holds_no_token(self):
         self.account("a.json")
         self.readings["a.json"] = usage(("week", "week", 10, 5000))

@@ -531,6 +531,15 @@ def find_account(config: dict, email: str, provider: str | None) -> dict:
     return found[0]
 
 
+def mark_by_hand(name: str) -> None:
+    """A change made by hand is not the guard's: it never undoes a hand-made "off"."""
+    state = read_json(state_path(), {}) or {}
+    entry = (state.get("accounts") or {}).get(name)
+    if entry is not None:
+        entry["disabled_by_guard"] = False
+        atomic_write_json(state_path(), state)
+
+
 def cmd_set(args) -> int:
     """Turn one account off or on by hand. The guard leaves a hand-made "off" alone."""
     config = load_config()
@@ -542,6 +551,7 @@ def cmd_set(args) -> int:
         else:
             account = find_account(config, args.email, args.provider)
             _management(config, "auth-files/status", {"name": account["name"], "disabled": args.disabled})
+            mark_by_hand(account["name"])
             guard_round(config)  # the reading shows the change now, and a cap still applies
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"ccc proxy {verb}: {_EMAIL.sub('<account>', str(exc))}", file=sys.stderr)
