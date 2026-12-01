@@ -52,6 +52,8 @@ DEFAULTS = {
     "unknown_after": 900,               # seconds without a usage reading before an account is turned off
 }
 LOGIN_PORTS = {"claude": 54545, "codex": 1455}
+NEEDS_LOGIN = "needs login: the proxy could not refresh this login"
+DEAD_LOGIN_AFTER = 3600  # seconds past the access token's expiry
 PROVIDER = "cliproxyapi"
 _ENV_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 _BEGIN, _END = "# >>> ccc proxy >>>", "# <<< ccc proxy <<<"
@@ -123,6 +125,7 @@ def accounts(config: dict) -> list[dict]:
             "disabled": bool(data.get("disabled")), "excluded_models": list(data.get("excluded_models") or []),
             "prefix": data.get("prefix") or "", "priority": data.get("priority"),
             "_access_token": data.get("access_token"), "_account_id": data.get("account_id"),
+            "_expires": _epoch(data.get("expired")),
         })
     return rows
 
@@ -173,6 +176,14 @@ def fetch_usage(account: dict) -> dict:
                                     "pct": window["used_percent"], "resets_at": _epoch(window.get("resets_at"))})
         return {"windows": windows} if windows else {"error": "no usage in the reply"}
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            # The usage endpoint limits how often it is read. Its retry-after can be an hour;
+            # reading again before then keeps the limit on.
+            try:
+                wait = float(exc.headers.get("retry-after") or 600)
+            except (TypeError, ValueError):
+                wait = 600.0
+            return {"error": "usage read rate limited", "rate_limited": True, "retry_after": wait}
         return {"error": f"usage read failed (HTTP {exc.code})"}
     except (OSError, ValueError, KeyError, TypeError):
         return {"error": "usage read failed"}
@@ -234,14 +245,33 @@ def guard_round(config: dict, now: float | None = None, fetch=fetch_usage, apply
     for account in accounts(config):
         name = account["name"]
         entry = dict(previous.get(name) or {})
-        usage = fetch(account)
-        if "error" in usage:
+        expires = account.get("_expires")
+        if expires and expires < now - DEAD_LOGIN_AFTER:
+            # The proxy refreshes a login hours before it expires; one long expired is dead.
+            usage = {"error": NEEDS_LOGIN, "dead": True}
+        elif entry.get("backoff_until", 0) > now:
+            usage = {"error": "usage read rate limited", "rate_limited": True}
+        else:
+            usage = fetch(account)
+        if usage.get("rate_limited") and "retry_after" in usage:
+            entry["backoff_until"] = now + min(float(usage["retry_after"]), 3 * 3600)
+        last = [w for w in entry.get("windows") or [] if not w.get("resets_at") or w["resets_at"] > now]
+        if usage.get("dead"):
+            entry["error"] = usage["error"]
+            want = {"disable": True, "exclude": entry.get("excluded_by_guard") or [], "until": None,
+                    "reason": "needs login"}
+        elif usage.get("rate_limited") and entry.get("windows"):
+            # Rate limited: decide on the last reading; a window whose reset has passed counts as 0 %.
+            entry["error"] = usage["error"]
+            want = decide(account["provider"], {"windows": last}, config)
+        elif "error" in usage:
             entry["error"] = usage["error"]
             stale = now - entry.get("read_at", entry.setdefault("first_seen", now)) > config["unknown_after"]
             want = ({"disable": True, "exclude": entry.get("excluded_by_guard") or [], "until": None,
                      "reason": "usage unknown"} if stale else None)
         else:
             entry.pop("error", None)
+            entry.pop("backoff_until", None)
             entry.update(windows=usage["windows"], read_at=now)
             want = decide(account["provider"], usage, config)
         if want is not None:

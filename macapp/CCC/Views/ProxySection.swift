@@ -51,9 +51,10 @@ struct ProxyStatus: Decodable {
         enum State: Equatable { case on, limited, capped, offByHand, needsLogin, unknown }
 
         var state: State {
-            if error?.contains("HTTP 401") == true || error?.contains("HTTP 403") == true { return .needsLogin }
+            if error?.hasPrefix("needs login") == true || error?.contains("HTTP 401") == true
+                || error?.contains("HTTP 403") == true { return .needsLogin }
             if disabled == true { return disabledByGuard == true ? .capped : .offByHand }
-            if error != nil { return .unknown }
+            if error != nil && error != "usage read rate limited" { return .unknown }
             if let models = excludedModels, !models.isEmpty { return .limited }
             return .on
         }

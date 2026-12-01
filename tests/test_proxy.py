@@ -130,6 +130,39 @@ class Guard(unittest.TestCase):
         with self.assertRaises(ValueError):
             proxy.find_account(self.config, "b@x.io", None)
 
+    def test_rate_limited_read_uses_the_last_reading_and_waits(self):
+        self.account("a.json")
+        self.readings["a.json"] = usage(("week", "week", 10, 99999), ("model", "Fable", 20, 99999))
+        self.round(1000)
+        fetched = []
+        def limited(account):
+            fetched.append(account["name"])
+            return {"error": "usage read rate limited", "rate_limited": True, "retry_after": 3000}
+        proxy.guard_round(self.config, now=2000, fetch=limited, apply=self.apply)
+        state = proxy.guard_round(self.config, now=2000 + 2000, fetch=limited, apply=self.apply)
+        self.assertEqual(fetched, ["a.json"])  # no second read inside retry-after
+        self.assertEqual(self.calls, [])        # still on: the last reading is under every cap
+        self.assertFalse(state["accounts"]["a.json"]["disabled"])
+        proxy.guard_round(self.config, now=2000 + 3001, fetch=limited, apply=self.apply)
+        self.assertEqual(len(fetched), 2)       # read again after retry-after
+
+    def test_rate_limited_account_turned_off_as_unknown_comes_back(self):
+        self.account("a.json", disabled=True)
+        state = proxy.read_json(proxy.state_path(), {}) or {}
+        proxy.atomic_write_json(proxy.state_path(), {"accounts": {"a.json": {
+            "disabled_by_guard": True, "read_at": 0, "error": "usage read failed (HTTP 429)",
+            "windows": [{"kind": "week", "name": "week", "pct": 99.0, "resets_at": 500}]}}})
+        self.readings["a.json"] = {"error": "usage read rate limited", "rate_limited": True, "retry_after": 60}
+        self.round(1000)  # the 99 % window reset at 500, so it counts as 0 %
+        self.assertEqual(self.calls, [("auth-files/status", {"name": "a.json", "disabled": False})])
+
+    def test_long_expired_login_is_turned_off_as_needs_login(self):
+        self.account("a.json", expired="1970-01-01T00:00:10Z")
+        self.readings["a.json"] = usage(("week", "week", 1, 99999))
+        state = self.round(10 + proxy.DEAD_LOGIN_AFTER + 1)
+        self.assertEqual(self.calls, [("auth-files/status", {"name": "a.json", "disabled": True})])
+        self.assertTrue(state["accounts"]["a.json"]["error"].startswith("needs login"))
+
     def test_state_file_holds_no_token(self):
         self.account("a.json")
         self.readings["a.json"] = usage(("week", "week", 10, 5000))
