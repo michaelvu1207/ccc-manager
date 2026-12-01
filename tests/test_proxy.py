@@ -163,6 +163,19 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.calls, [("auth-files/status", {"name": "a.json", "disabled": True})])
         self.assertTrue(state["accounts"]["a.json"]["error"].startswith("needs login"))
 
+    def test_a_renewed_login_comes_back_on(self):
+        self.account("a.json", expired="1970-01-01T00:00:10Z")
+        self.readings["a.json"] = usage(("week", "week", 1, 99999))
+        self.round(5000)                       # dead login: turned off by the guard
+        (self.auth / "a.json").unlink()        # the login from the app replaces the file
+        state = self.round(5100)
+        self.assertNotIn("a.json", state["accounts"])
+        self.account("a.json", disabled=True)  # new file, still off
+        state = self.round(5200)
+        self.assertEqual(self.calls[-1], ("auth-files/status", {"name": "a.json", "disabled": False}))
+        self.assertFalse(state["accounts"]["a.json"]["disabled"])
+        self.assertEqual(state["missing"], {})
+
     def test_state_file_holds_no_token(self):
         self.account("a.json")
         self.readings["a.json"] = usage(("week", "week", 10, 5000))

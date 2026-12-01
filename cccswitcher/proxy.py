@@ -54,6 +54,7 @@ DEFAULTS = {
 LOGIN_PORTS = {"claude": 54545, "codex": 1455}
 NEEDS_LOGIN = "needs login: the proxy could not refresh this login"
 DEAD_LOGIN_AFTER = 3600  # seconds past the access token's expiry
+MISSING_KEEP = 86400     # seconds to keep the record of an auth file that is gone
 PROVIDER = "cliproxyapi"
 _ENV_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 _BEGIN, _END = "# >>> ccc proxy >>>", "# <<< ccc proxy <<<"
@@ -240,7 +241,10 @@ def guard_round(config: dict, now: float | None = None, fetch=fetch_usage, apply
     """
     now = now or time.time()
     state = read_json(state_path(), {}) or {}
-    previous = state.get("accounts") or {}
+    # A login renewed from the app replaces its auth file (remove, then create). The guard keeps
+    # the record of a missing file for a day, so the renewed account is still known as one the
+    # guard turned off, and comes back on.
+    previous = {**(state.get("missing") or {}), **(state.get("accounts") or {})}
     result = {}
     for account in accounts(config):
         name = account["name"]
@@ -297,7 +301,12 @@ def guard_round(config: dict, now: float | None = None, fetch=fetch_usage, apply
         entry.update(provider=account["provider"], email=account["email"], disabled=account["disabled"],
                      excluded_models=account["excluded_models"], prefix=account["prefix"])
         result[name] = entry
-    state = {"at": now, "accounts": result}
+    missing = {name: {**entry, "missing_since": entry.get("missing_since", now)}
+               for name, entry in previous.items()
+               if name not in result and now - entry.get("missing_since", now) < MISSING_KEEP}
+    for entry in result.values():
+        entry.pop("missing_since", None)
+    state = {"at": now, "accounts": result, "missing": missing}
     atomic_write_json(state_path(), state)
     return state
 
